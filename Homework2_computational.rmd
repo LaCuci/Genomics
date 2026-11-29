@@ -512,10 +512,216 @@ The variability of the counts increases with the mean and genes with small count
 In the MvA plots, genes with a zero count in one of the two samples are removed, so we lose information on lowly expressed genes, while adding a pseudo-count would change their fold changes.
 For these reasons raw counts cannot be compared directly between samples, and a normalization step (TMM, Part 3) is needed.
 
+# PART 3: TMM Normalization (Option 1 - From Scratch)
+
+```{r message = FALSE, warning = FALSE}
+
+n_genes      <- nrow(count_mat)
+n_samples    <- ncol(count_mat)
+sample_names <- colnames(count_mat)
+
+# ==============================================================================
+# 1. CALCULATION OF LIBRARY SIZES
+# ==============================================================================
+
+#Create a psudo dictionay, with {library size of the sample , name of the sample }
+library_size_per_sample <- setNames(rep(0, n_samples), sample_names)
 
 
+for (i in 1:n_samples) {
+  for (j in 1:n_genes) {
+    library_size_per_sample[i] <- library_size_per_sample[i] + count_mat[j, i]
+  }
+}
 
+print(library_size_per_sample)
 
+# ==============================================================================
+# 2. CALCULATION OF TMM NORMALIZATION FACTORS (Option 1)
+# ==============================================================================
 
+# Find the reference sample (closest to the median library size)
+median_lib <- median(library_size_per_sample)
+min_diff   <- Inf
+min_index  <- 0
 
+for (i in 1:n_samples) {
+  diff <- abs(library_size_per_sample[i] - median_lib)
+  
+  if (diff < min_diff) {
+    min_diff  <- diff
+    min_index <- i
+  }
+}
+
+ref_sample <- sample_names[min_index]
+cat("Reference sample:", ref_sample, "\n\n")
+
+#Calculate SF (log2 shift) and scale_factor (2^SF) for each sample
+# still dictionary style --> ( scale factor for sample , sample name )
+SF           <- setNames(rep(0, n_samples), sample_names) 
+scale_factor <- setNames(rep(1, n_samples), sample_names) 
+
+for (i in 1:n_samples) {
+  
+  # Skip the reference sample (SF is 0 and scale_factor is 1)
+  if (i == min_index) {
+    next
+  }
+  
+  # Pre-allocate vectors to store M and A for genes with count > 0 in both samples
+  M_all <- rep(0, n_genes)
+  A_all <- rep(0, n_genes)
+  valid_genes <- 0
+  
+  for (j in 1:n_genes) {
+    r1 <- count_mat[j, min_index]  # Reference sample count
+    r2 <- count_mat[j, i]          # Current sample count
+    
+    if (r1 > 0 && r2 > 0) {
+      valid_genes <- valid_genes + 1
+      M_all[valid_genes] <- log2(r1) - log2(r2)
+      A_all[valid_genes] <- 0.5 * (log2(r1) + log2(r2))
+    }
+  }
+  
+  # Keep only the filled slots
+  M <- M_all[1:valid_genes]
+  A <- A_all[1:valid_genes]
+  
+  # Find the trimming cutoffs: extreme 5% of A and extreme 30% of M
+  low_A  <- quantile(A, 0.05)
+  high_A <- quantile(A, 0.95)
+  low_M  <- quantile(M, 0.30)
+  high_M <- quantile(M, 0.70)
+  
+  # Compute the average of M only for genes inside the trimming bounds
+  sum_M         <- 0
+  trimmed_count <- 0
+  
+  for (g in 1:valid_genes) {
+    inside_A <- (A[g] >= low_A) && (A[g] <= high_A)
+    inside_M <- (M[g] >= low_M) && (M[g] <= high_M)
+    
+    if (inside_A && inside_M) {
+      sum_M         <- sum_M + M[g]
+      trimmed_count <- trimmed_count + 1
+    }
+  }
+  
+  SF[i]           <- sum_M / trimmed_count
+  scale_factor[i] <- 2^SF[i]
+}
+
+# ==============================================================================
+# 3. REPORTING TMM NORMALIZATION FACTORS
+# ==============================================================================
+
+tmm_table <- data.frame(
+  Sample       = sample_names,
+  GROUP        = meta_ord$GROUP,
+  DAY          = meta_ord$DAY,
+  Lib_Size_M   = round(library_size_per_sample / 1e6, 2),
+  SF_log2      = round(SF, 4),
+  Scale_Factor = round(scale_factor, 4),
+  row.names    = NULL
+)
+
+print(tmm_table)
+
+# ==============================================================================
+# 4. NORMALIZED EXPRESSION VALUES FOR EXPLORATORY COMPARISONS
+# ==============================================================================
+
+norm_counts      <- matrix(0, nrow = n_genes, ncol = n_samples)
+log2_norm_counts <- matrix(0, nrow = n_genes, ncol = n_samples)
+
+rownames(norm_counts)      <- rownames(count_mat)
+colnames(norm_counts)      <- sample_names
+rownames(log2_norm_counts) <- rownames(count_mat)
+colnames(log2_norm_counts) <- sample_names
+
+for (i in 1:n_samples) {
+  for (j in 1:n_genes) {
+    norm_counts[j, i]      <- count_mat[j, i] * scale_factor[i]
+    log2_norm_counts[j, i] <- log2(norm_counts[j, i] + 1)
+  }
+}
+
+# Preview normalized log2 counts
+head(round(log2_norm_counts[, 1:5], 2))
+
+# ==============================================================================
+# 5. MvA PLOTS BEFORE AND AFTER NORMALIZATION
+# ==============================================================================
+
+pdf("MvA_before_after_TMM.pdf", width = 10, height = 9)
+par(mfrow = c(2, 2), mar = c(4.5, 4.5, 3, 1))
+
+for (i in 1:n_samples) {
+  if (i == min_index) next
+  
+  # --- BEFORE (Raw counts) ---
+  r1_raw <- count_mat[, min_index]
+  r2_raw <- count_mat[, i]
+  keep_r <- (r1_raw > 0) & (r2_raw > 0)
+  
+  M_raw <- log2(r1_raw[keep_r]) - log2(r2_raw[keep_r])
+  A_raw <- 0.5 * (log2(r1_raw[keep_r]) + log2(r2_raw[keep_r]))
+  
+  plot(A_raw, M_raw, pch = 16, cex = 0.3, col = adjustcolor("black", alpha.f = 0.25),
+       ylim = c(-6, 6),
+       xlab = "A (raw)",
+       ylab = paste0("M = log2(", ref_sample, ") - log2(", sample_names[i], ")"),
+       main = paste0("BEFORE: ", ref_sample, " vs ", sample_names[i]))
+  abline(h = 0, col = "red", lwd = 2)
+  abline(h = SF[i], col = "darkorange", lty = 2, lwd = 1.5)
+  lines(lowess(A_raw, M_raw), col = "dodgerblue", lwd = 2)
+  
+  # --- AFTER (TMM-normalized counts, Option 1) ---
+  r1_norm <- norm_counts[, min_index]
+  r2_norm <- norm_counts[, i]
+  keep_n  <- (r1_norm > 0) & (r2_norm > 0)
+  
+  M_norm <- log2(r1_norm[keep_n]) - log2(r2_norm[keep_n])
+  A_norm <- 0.5 * (log2(r1_norm[keep_n]) + log2(r2_norm[keep_n]))
+  
+  plot(A_norm, M_norm, pch = 16, cex = 0.3, col = adjustcolor("black", alpha.f = 0.25),
+       ylim = c(-6, 6),
+       xlab = "A (TMM normalized)",
+       ylab = paste0("M = log2(", ref_sample, ") - log2(", sample_names[i], ")"),
+       main = paste0("AFTER: ", ref_sample, " vs ", sample_names[i],
+                     " (SF = ", round(SF[i], 3), ")"))
+  abline(h = 0, col = "red", lwd = 2)
+  lines(lowess(A_norm, M_norm), col = "dodgerblue", lwd = 2)
+}
+
+dev.off()
+
+```
+
+## Answering part 3 questions 
+
+### What problem is TMM designed to address?
+
+TMM (Trimmed Mean of M-values) addresses two technical biases that make raw RNA-seq counts incomparable across samples: differences in sequencing depth (library size) and RNA composition bias. Even if you divide by library size alone, a sample in which a small number of highly expressed genes consume a large fraction of the total reads will make all other (non-differentially expressed) genes appear artificially downregulated. TMM estimates a global scaling factor from the bulk of non-differentially expressed genes so that both depth and composition effects are corrected simultaneously.
+
+### How are the normalization factors estimated?
+
+First, a reference sample is chosen—here GKH28, the sample whose library size (20.28M reads) is closest to the median. For every other sample k, genes with zero counts in either sample are excluded, and we compute the gene-wise log-ratio M and average log-expression A. 
+After trimming the extreme 5% of A values and extreme 30% of M values from both tails, the log-scale shift (SF) is estimated as the mean of the remaining M values, and the linear scaling factor is 2^SF (Option 1 global scaling).
+
+###  TODO : Why 5%? Why 30%? Can we choose better tresholds based on the data and on how they affect the SF? 
+
+### Why are extreme M and A values excluded or downweighted?
+M values are excluded because they likely correspond to truly differentially expressed genes. Including strong biological fold-changes would bias the scaling factor.
+Extreme A values are excluded because lowly expressed genes may have very high noise, while very highly expressed genes can disproportionately skew the mean.
+
+### What differences do you observe between the MvA plots before and after normalization?
+
+### TODO : I don't really know what to say... 
+
+### Does TMM normalization necessarily remove all differences between samples?
+
+No. TMM is designed to remove global shifts (sequencing depth and composition bias) while preserving biological differences between groups (Asthmatics vs. Controls) and timepoints (d2 vs. d7). Since TMM applies a single constant scaling factor per sample, it does not remove gene-specific sampling noise (especially at low counts), intensity-dependent (non-linear) distortions, or hidden batch effects.
 
