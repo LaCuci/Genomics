@@ -1,1 +1,521 @@
 
+---
+title: "HW2_group5"
+output: html_document
+date: "2026-11"
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+```
+
+## R Markdown
+
+This is an R Markdown document. Markdown is a simple formatting syntax for authoring HTML, PDF, and MS Word documents. For more details on using R Markdown see <http://rmarkdown.rstudio.com>.
+
+When you click the **Knit** button a document will be generated that includes both content as well as the output of any embedded R code chunks within the document. You can embed an R code chunk like this:
+
+# Main biological question: 
+How does the transcriptional response to rhinovirus infection differ between asthmatic and non-asthmatic subjects, and how does this difference vary between d2 and d7?
+
+
+## Files:
+
+### GSE97668_RawCount.txt
+
+- Dimentions: 25966 rows 32 columns
+- 1st column: gene ID
+- 2nd column: symbol of the gene
+- 3rd column: name
+- 4-32 columns: raw counts for that gene in that sample
+
+
+### Metadata.csv
+
+- Dimentions: 29 rows 3 columns
+- 1st column: ID
+- 2nd column: Controls/Asthmatics
+- 3rd column: d2/d7
+
+
+# PART 1: Understanding the data and experimental design
+
+**Steps that must be implemented:**
+
+-	Inspect the raw count matrix and the metadata.
+-	Determine how many genes and samples are available in each file.
+-	Report the number of samples for each combination of the experimental factors.
+-	Identify the biological factors and their levels.
+
+**Questions to address:**
+
+-	What is the experimental design?
+-	Is the design balanced?
+-	What can you infer about the independence of the samples from the available metadata?
+-	Which biological hypotheses can be investigated with these data?
+
+
+### Implementation Part 1
+```{r message = FALSE, results='hold', warning=FALSE}
+
+# Load the dataset GSE97668_RawCount.txt
+rawCounts <- read.delim(
+  "GSE97668_RawCount.txt",
+  sep = "\t",         # the reads are separated by a tab ("\t")
+  header = TRUE,
+  stringsAsFactors = FALSE,
+  check.names = FALSE
+)
+
+# "gene_id" name is assigned to the first column since it is the only
+# column in the database that doesn't have a header
+colnames(rawCounts)[1] <- "gene_id"
+
+# Dimentions check
+dim(rawCounts)
+
+# Load Metadata dataset (samples are separated by a comma)
+meta <- read.csv(
+  "Metadata.csv",
+  header = TRUE,
+  stringsAsFactors = FALSE
+)
+
+# Dimentions check
+dim(meta)
+
+# Note that in  GSE97668_RawCount.txt there are columns referring to different features, in particular the first 2 are 'symbol' and 'name', then all the following columns start with 'GKH'. We chose to separate the 29 sample count columns from the other two in a new matrix called count_mat. Then to each row of count_mat is assigned a row name using gene_id.
+sample_cols <- grep("^GKH", colnames(rawCounts), value = TRUE)
+count_mat <- as.matrix(rawCounts[, sample_cols])
+rownames(count_mat) <- as.character(rawCounts$gene_id)
+
+# The sample are not ordered in the same ways in the 2 dataset. The index meta$ID and the column names of count_mat are used to reordering the meta rows in the exact sample order as the column of count_mat.
+meta_ord <- meta[match(colnames(count_mat), meta$ID), , drop = FALSE]
+rownames(meta_ord) <- meta_ord$ID
+meta_ord$ID <- NULL
+
+# RECAP:
+# - rawCounts contains the entire dataset imported from     GSE97668_RawCount.txt
+# - sample_cols contains only the column names from rawCounts that match the pattern 'GKH'
+# - meta_ord contains the reordered sample metadata from Metadata.csv
+
+# Verify exact alignment
+identical(colnames(count_mat), rownames(meta_ord))  # must be TRUE
+
+# Verification table
+check_align <- data.frame(
+  col_count_mat = colnames(count_mat),
+  row_meta_df   = rownames(meta_ord),
+  group         = meta_ord$GROUP,
+  day           = meta_ord$DAY,
+  match_row_col = colnames(count_mat) == rownames(meta_ord)
+)
+head(check_align, 10)
+
+# Inspectation
+str(rawCounts[, 1:6])
+head(rawCounts[, 1:6])
+
+str(meta_ord)
+head(meta_ord)
+
+# Number of genes and samples
+n_genes_raw    <- nrow(rawCounts)
+n_samples_raw  <- length(sample_cols)
+n_samples_meta <- nrow(meta_ord)
+
+cat("Genes in GSE97668_RawCount.txt:", n_genes_raw, "\n")
+cat("Samples in GSE97668_RawCount.txt:", n_samples_raw, "\n")
+cat("Samples in Metadata.csv:", n_samples_meta, "\n")
+
+# Biological factors and their levels
+meta_ord$GROUP <- factor(meta_ord$GROUP)
+meta_ord$DAY   <- factor(meta_ord$DAY)
+
+cat("\nFactor GROUP -> levels:", paste(levels(meta_ord$GROUP), collapse = ", "), "\n")
+print(table(meta_ord$GROUP))
+
+cat("\nFactor DAY -> levels:", paste(levels(meta_ord$DAY), collapse = ", "), "\n")
+print(table(meta_ord$DAY))
+
+# Number of samples for each combination of experimental factors
+comb_table <- table(GROUP = meta_ord$GROUP, DAY = meta_ord$DAY)
+addmargins(comb_table)
+
+```
+
+### Comments on part 1
+
+The experiment follows an unbalanced 2x2 factorial design with two factors of two levels each: GROUP (Asthmatics and Controls) and DAY (d2 and d7). 
+The two time points correspond to 36 hours (d2) and 7 days (d7) after rhinovirus infection. 
+Across the 29 samples, the four combinations have different sample sizes: 4 in Asthmatics at d2, 9 in Asthmatics at d7, 6 in Controls at d2, and 10 in Controls at d7, that is shown in comb_table. 
+Looking at Metadata.csv alone, we cannot assume that all samples are independent. The file only gives the sample ID, GROUP and DAY, with no subject/patient ID, sequencing batch... Even though each row has a unique sample ID, we cannot tell from the metadata alone whether the samples come from different people, repeated measurements on the same individuals, or a mix of both. Even so, looking at the count matrix (count_mat) lets us run quick exploratory checks, like sample clustering or correlation, PCA to spot outliers, unusual sample similarities, or hidden batch effects. Still, count values alone cannot prove whether two samples came from the same donor or uncover technical variables we were never given, so these checks are only a sanity check rather than proof of independence.
+With the aligned count matrix (count_mat) and metadata (meta_ord), we can explore several biological questions, such as:
+- Which genes are differentially expressed (DE) between Asthmatics and Controls after accounting for DAY?
+- Which genes change their expression between d2 and d7 after accounting for GROUP?
+- Is there a GROUP by DAY interaction?
+- Which genes differ between Asthmatics and Controls at d2 or at d7 specifically, or change between d2 and d7 within Asthmatics (or within Controls)?
+
+
+# PART 2 - Exploratory data analysis and MvA plots
+
+**Steps that must be implemented:**
+
+-	Explore the raw counts
+-	Implement MvA plots by yourself
+
+**Questions to address:**
+
+-	What do M and A represent?
+-	What does a systematic shift away from M = 0 indicate?
+-	Why can some samples have very different MvA patterns?
+-	What limitations arise when comparing raw counts?
+
+### Implementation Part 2
+```{r message = FALSE, results='hold', warning=FALSE}
+
+# EXPLORATION of RAW COUNTS
+
+# To retrieve the Library size we should sum all the elements for each column in GSE97668.
+# It returns the sequencing depth, i.e., the number of reads that map to each sample.
+# In this calculation we use only sample columns, excluding annotation columns if present.
+
+# Run this code in the Console if the packages are not installed in your pc
+# install.packages("ggplot2")
+# install.packages("tidyr")
+# install.packages("patchwork")
+
+library(dplyr)
+library(tidyr)
+library(ggplot2)
+
+# Sum by column of count_mat
+lib_sizes <- colSums(count_mat)
+
+# Stop wall in case of different order between count_mat and meta_ord
+stopifnot(identical(colnames(count_mat), rownames(meta_ord)))
+
+# Summary of the infos that we can retrieve directly from lib_sizes and count_mat
+summary_df <- data.frame(
+  Sample        = names(lib_sizes),
+  GROUP         = meta_ord$GROUP,
+  DAY           = meta_ord$DAY,
+  lib_size      = lib_sizes,
+  lib_size_M    = lib_sizes / 1e6,                                     # Library size in Millions
+  zero_pct      = colMeans(count_mat == 0) * 100,                      # % of zero-count genes (sparsity)
+  detected_ge1  = colSums(count_mat > 0),                              # Genes with count > 0
+  detected_ge10 = colSums(count_mat >= 10),                            # Genes with count >= 10
+  median_count  = apply(count_mat, 2, stats::median),                  # Per-sample median raw count
+  q75_count     = apply(count_mat, 2, stats::quantile, probs = 0.75),  # 75th percentile raw count
+  max_count     = apply(count_mat, 2, max),                            # Maximum raw count
+  row.names     = NULL,                                                # Keep clean numerical row indices
+  stringsAsFactors = FALSE
+)
+
+
+# Sample levels are ordered to plot them from min to max 
+summary_df$Sample <- factor(
+  summary_df$Sample, 
+  levels = summary_df$Sample[order(summary_df$lib_size)]
+)
+
+summary_df$Group_Day <- factor(paste0(summary_df$GROUP, " (", summary_df$DAY, ")"),levels = c("Asthmatics (d2)", "Asthmatics (d7)", "Controls (d2)", "Controls (d7)"))
+
+# Quality control summary on raw RNA-seq counts
+cat("Total Genes :", nrow(count_mat), "\n")
+cat("Total Samples :", ncol(count_mat), "\n\n")
+
+cat(" Library size statistics; unit: millions of raw reads) \n")
+print(summary(summary_df$lib_size_M))
+cat("Min/Max Ratio        :", round(max(summary_df$lib_size) / min(summary_df$lib_size), 2), "x\n\n")
+
+cat("Sparsity (% Zero-Count Genes Across Samples)\n")
+print(summary(summary_df$zero_pct))
+cat("Genes with 0 counts across ALL samples:", sum(rowSums(count_mat) == 0), "\n\n")
+
+cat("\n")
+
+sample_qc_table <- summary_df %>% arrange(lib_size)
+cat("Notable samples check\n")
+cat("Lowest library size samples:\n")
+print(head(sample_qc_table[, c("Sample", "GROUP", "DAY", "lib_size_M", "zero_pct", "detected_ge10")], 4), row.names = FALSE)
+cat("\nHighest library size samples:\n")
+print(tail(sample_qc_table[, c("Sample", "GROUP", "DAY", "lib_size_M", "zero_pct", "detected_ge10")], 3), row.names = FALSE)
+cat("\nHighest zero-count percentage samples:\n")
+print(head(sample_qc_table %>% arrange(desc(zero_pct)) %>%
+              select(Sample, GROUP, DAY, lib_size_M, zero_pct, detected_ge10), 4), row.names = FALSE)
+cat("\n")
+
+cat("Library size summary by experimental factors\n")
+
+group_summary <- summary_df %>% 
+  group_by(GROUP, DAY) %>% 
+  summarise(
+    n_samples  = n(),
+    mean_lib_M = round(mean(lib_size_M), 2),
+    sd_lib_M   = round(sd(lib_size_M), 2),
+    min_lib_M  = round(min(lib_size_M), 2),
+    max_lib_M  = round(max(lib_size_M), 2),
+    .groups    = "drop"
+  )
+print(group_summary)
+
+
+# Visualization of QC in 4 plots
+
+
+colors_group <- c("Asthmatics" = "#E88D4E", "Controls" = "#4EA8DE")
+shapes_day   <- c("d2" = 16, "d7" = 15)
+med_lib_M    <- median(summary_df$lib_size_M)
+
+theme_clean <- theme_minimal() +
+  theme(
+    text         = element_text(face = "plain"),
+    title        = element_text(face = "plain", size = 12),
+    axis.title   = element_text(face = "plain", size = 10),
+    axis.text    = element_text(face = "plain"),
+    legend.title = element_text(face = "plain"),
+    legend.text  = element_text(face = "plain")
+  )
+
+# Plot 1- Library size per sample
+p1 <- ggplot(summary_df, aes(x = lib_size_M, y = Sample, fill = GROUP)) +
+  geom_col(alpha = 0.9, width = 0.72) +
+  geom_point(aes(shape = DAY), color = "#2B3A42", size = 2) +
+  geom_vline(aes(xintercept = med_lib_M, linetype = "Median library size"),
+    color = "#264653",
+    linewidth = 0.7) +
+  scale_fill_manual(values = colors_group, name = "Group") +
+  scale_shape_manual(values = shapes_day, name = "Day") +
+  scale_linetype_manual(
+    values = c("Median library size" = "dashed"),
+    name = NULL
+  ) +
+  labs(
+    title = "Library size per sample",
+    x = "Library size (Millions of raw counts)",
+    y = ""
+  ) +
+  theme_clean +
+  theme(axis.text.y = element_text(face = "plain", size = 8))
+
+print(p1)
+
+# Plot 2 - Library size by group and timepoint
+summary_df$Group_Day <- factor(
+  paste0(summary_df$GROUP, " (", summary_df$DAY, ")"),
+  levels = c("Asthmatics (d2)", "Asthmatics (d7)", "Controls (d2)", "Controls (d7)")
+)
+
+p2 <- ggplot(summary_df, aes(x = Group_Day, y = lib_size_M, fill = Group_Day)) +
+  geom_boxplot(alpha = 0.88, outlier.shape = NA, width = 0.52, color = "#2B3A42") +
+  geom_jitter(width = 0.12, size = 2.2, alpha = 0.78, color = "#2B3A42") +
+  scale_fill_manual(values = c(
+    "Asthmatics (d2)" = "#F9B872", 
+    "Asthmatics (d7)" = "#C85A17", 
+    "Controls (d2)"   = "#7CC6FE", 
+    "Controls (d7)"   = "#1D5FA7"
+  )) +
+  labs(
+    title = "Library size across the four combinations of Group and Day",
+    x = "",
+    y = "Library size (Millions of raw counts)"
+  ) +
+  theme_clean +
+  theme(legend.position = "none")
+
+print(p2)
+
+# Plot 3 - Per-sample count distribution (log_2(count + 1), Outliers Hidden)
+log_counts_long <- as.data.frame(log2(count_mat + 1)) %>%
+  mutate(Gene = rownames(count_mat)) %>%
+  pivot_longer(-Gene, names_to = "Sample", values_to = "log2_count") %>%
+  mutate(Sample = factor(Sample, levels = levels(summary_df$Sample))) %>%
+  left_join(summary_df[, c("Sample", "GROUP")], by = "Sample")
+
+p3 <- ggplot(log_counts_long, aes(x = Sample, y = log2_count, fill = GROUP)) +
+  geom_boxplot(alpha = 0.88, outlier.shape = NA, width = 0.65, color = "#2B3A42", linewidth = 0.35) +
+  scale_fill_manual(values = colors_group, name = "Group") +
+  labs(
+    title = "Per-sample count distribution (log2(count + 1), outliers hidden)",
+    x = "",
+    y = "log2(Raw Count + 1)"
+  ) +
+  theme_clean +
+  theme(axis.text.x = element_text(face = "plain", angle = 90, vjust = 0.5, hjust = 1, size = 8))
+
+print(p3)
+
+# Plot 4 - Sparsity (% Zero Genes) vs. Library Size
+p4 <- ggplot(summary_df, aes(x = lib_size_M, y = zero_pct, color = Group_Day, shape = DAY)) +
+  geom_point(size = 3, alpha = 0.9) +
+  scale_color_manual(
+    values = c(
+      "Asthmatics (d2)" = "#F9B872", 
+      "Asthmatics (d7)" = "#C85A17", 
+      "Controls (d2)"   = "#7CC6FE", 
+      "Controls (d7)"   = "#1D5FA7"
+    ),
+    name = "Group & Day"
+  ) +
+  scale_shape_manual(values = shapes_day, name = "Day") +
+  labs(
+    title = "Sparsity (percentage of zero genes) vs. Library size",
+    x = "Library size (Millions of raw counts)",
+    y = "Zero-count genes (%)"
+  ) +
+  theme_clean
+
+print(p4)
+
+
+
+
+
+
+# IMPLEMENTATION of MvA PLOTS
+
+# Suggested focus samples from raw QC: GKH1, GKH16 (lowest library size),
+# GKH7 (moderately low library size), and GKH6 (shifted distribution in Plot 3).
+# Use MvA (MA) plots before and after TMM normalization to inspect intensity-dependent
+# log-fold changes (M) vs. average expression (A) in these flagged samples.
+
+# Function to generate MvA plots saved to a PDF file
+MvAplot <- function(exprData, pdffilename, pcolor = "black", lcolor = "red") {
+  
+  # Convert input to matrix format if they are not in a matrix form
+  dataMatrix <- as.matrix(exprData)
+  
+  # Check that input is numeric and has at least two columns (otherwise the comparison is impossible)
+  if (!is.numeric(dataMatrix) || ncol(dataMatrix) < 2) {
+    # Stop if validation fails
+    stop("exprData must be a numeric matrix with at least 2 columns.")
+  }
+
+  # Extract column names as sample labels
+  sample_names <- colnames(dataMatrix)
+  # If samples name are missing, the function assign names like Sample1, Sample2 ...
+  if (is.null(sample_names)) {
+    sample_names <- paste0("Sample", seq_len(ncol(dataMatrix)))
+  }
+
+  # Set the first sample as the reference
+  ref <- dataMatrix[, 1]
+
+  # Open a PDF
+  pdf(pdffilename, width = 8, height = 11)
+  # Close the PDF when the function ends
+  on.exit(dev.off(), add = TRUE)
+
+  # Create a figure with 2 subplot for page
+  par(mfrow = c(2, 1), mar = c(4.5, 4.5, 3, 1))
+
+  # Loop over all remaining samples against the reference
+  for (j in 2:ncol(dataMatrix)) {
+    
+    # Current sample vector
+    x <- dataMatrix[, j]
+
+    # Keep only genes strictly positive in both samples to avoid log2(0)
+    keep <- x > 0 & ref > 0
+
+    # If no genes pass the filter, the function creates an empty plot also reporting this information in the title
+    if (!any(keep)) {
+      plot.new()
+      title(main = paste0(sample_names[j], " vs ", sample_names[1], " (no positive counts)"))
+      # Skip to next sample
+      next
+    }
+
+    # Compute M and A terms
+    M <- log2(x[keep] / ref[keep])
+    A <- 0.5 * (log2(x[keep]) + log2(ref[keep]))
+
+    # Plot M versus A (A along x-axis, M alomg y-axis)
+    plot(
+      A, M,
+      pch = 16,
+      cex = 0.3,
+      col = adjustcolor(pcolor, alpha.f = 0.3),
+      # X-label
+      xlab = paste0("A = 0.5 * (log2(", sample_names[j], ") + log2(", sample_names[1], "))"),
+      # Y-label
+      ylab = paste0("M = log2(", sample_names[j], " / ", sample_names[1], ")"),
+      # Title
+      main = paste0(
+        sample_names[j], " vs Reference ", sample_names[1],
+        " (", sum(keep), " genes)"
+      )
+    )
+    # Horizontal reference at M = 0
+    abline(h = 0, col = lcolor, lwd = 2)
+  }
+
+  # Return NULL invisibly
+  invisible(NULL)
+}
+
+# MvAplot on count_mat (output = MvA_plot_HM2.pdf)
+MvAplot(count_mat, "MvA_plot_HM2.pdf")
+
+```
+
+### Comments on part 2
+Before running TMM normalization and differential expression (DE) analysis, we should check the key assumptions of both steps to avoid potential technical traps. Once library sizes are calculated, performing a sort of quality control step helps reveal dataset characteristics that must be accounted for before downstream modeling.
+
+(PLOT 1)
+The first plot shows the library size for each sample, sorted across the cohort and styled to distinguish GROUP by color and DAY by point shape. This type of plot is useful for revealing the spread in raw sequencing depth, which is the total number of sequenced reads generated per sample. It also highlights a classic technical trap in RNA-seq: a gene can appear more highly expressed in a sample simply because that sample received more reads overall. Conversely, if a sample has much lower sequencing depth, a real increase in gene expression can look smaller or get drowned out by sampling noise if library size and variance are not properly modeled. In addition, the plot spots extreme low-depth samples that received fewer reads and may therefore be noisier or less reliable. Flagging these low-depth samples early is helpful because it reminds us to check them later (for example, on a PCA plot) to see whether they cluster normally with their replicates or behave as noisy outliers that could distort differential expression results and need to be removed.
+With this in mind, we should pay closer attention to the samples located in the lower part of the plot, as they may be more exposed to sequencing noise if not handled with appropriate normalization and statistical models. Looking at the chart, we can identify the lowest-depth samples (GKH1, GKH16, and GKH7), followed by a cluster of moderately low-depth samples (GKH6, GKH19, GKH10, and GKH11). 
+
+(PLOT 2)
+The second plot shows the library size (in millions of raw counts) across the four combinations of GROUP and DAY. For each subgroup, a boxplot summarizes the distribution, while individual sample dots show every sample belonging to that category. This visualization highlights the trap of mixing up sequencing depth with biological differences across groups or days. It also gives a practical hint before running TMM normalization: comparing the distributions across subgroups helps spot uneven depth or wider spread that needs careful scaling, while keeping in mind that TMM computes per-sample normalization factors based on relative log-fold ratios and compositional balance rather than group averages alone.
+Looking at the plot, Asthmatics (d7) is the most heterogeneous and potentially risky subgroup, showing wider dispersion, a lower median, and the lowest-depth samples relative to the rest of the cohort
+
+(PLOT 3)
+The third plot represents the count distribution per sample, colored by GROUP. The idea is to use a log2(count+1) scale and hide the boxplot outliers in order to keep the profile of the plot more readable. The log2 scale compresses high values, while adding +1 gives log2(0+1) = 0 instead of log2(0)=-Inf. Outliers were hidden for visualization only and were not removed from the dataset. That lets us focus on the bulk distribution without visual clutter or distortion from extreme values. 
+TMM assumes that most genes are not differentially expressed and that the bulk of expression aligns across samples after scaling. Comparing boxes side by side helps spot samples whose overall distribution is shifted or unusual before TMM computes scaling factors.
+From this plot, GKH6 stands out as a sample to watch closely, as its distribution appears slightly shifted/different compared with the other samples.
+
+(PLOT 4)
+The last plot shows the percentage of genes with a raw count of 0 plotted against library size. Often, samples with lower library sizes have a higher percentage of zero counts simply because fewer total reads were sequenced to detect low-abundance genes. Genes with many zeros or very low counts across samples mostly contribute noise and have little statistical power to show true differential expression. At the same time, flagging samples with an unusually high zero percentage helps anticipate potential quality issues to watch closely during differential expression analysis. In addition, removing noisy, low-count genes before differential expression testing reduces the number of statistical tests performed and helps keep TMM normalization cleaner. 
+Based on these observations, we should focus on the points on the left side of the plot (lower library sizes), and in particular any points that sit noticeably above the general trend.
+
+(MvA PLOTS)
+The function MvAplot compares each sample with a reference sample (the first column of count_mat, GKH10) and saves the 28 resulting plots in a PDF file with two plots per page (MvA_plot_HM2.pdf).
+Genes with a zero count in the sample or in the reference are excluded, because log2(0) and the ratio with 0 are not defined. 
+For each plot, about 15,000-18,000 genes out of 25,966 are kept, and this number is reported in the title.
+
+**What do M and A represent?**
+
+For each gene, M = log2(sample) - log2(reference) is the log-ratio between the sample and the reference.
+A = 0.5 * (log2(sample) + log2(reference)) is the average log expression level of the gene in the two samples. 
+Ideally, if most genes are not differentially expressed, the cloud of points (A, M) is centered on M = 0.
+
+**What does a systematic shift away from M = 0 indicate?**
+
+Most genes are expected not to change between two samples, so the bulk of the points should be centered on M = 0. If the whole cloud is shifted up or down, most genes look more (or less) expressed in one sample than in the other.
+This cannot be explained by the biology of a few genes, so it is a  technical effect, mainly due to differences in sequencing depth and in library composition. 
+We can see it for GKH1: its cloud is below the red line and this sample has a smaller library size than the reference GKH10. Samples with a larger library size than the reference are expected to be shifted in the opposite direction (for example GKH8 and GKH3).
+
+**Why can some samples have very different MvA patterns?**
+
+The main reason is the different sequencing depth between samples. Samples with fewer reads than the reference GKH10, such as GKH1 and GKH16, have the cloud of points below M = 0, while others, such as GKH11, GKH12, GKH21, GKH6 and GKH7, are almost centered on M = 0. 
+Other possible reasons are differences in library composition, sample quality and real biological differences. 
+In all plots the points are more spread at low A, because genes with small counts are noisier, and the diagonal lines on the left appear because small counts can only take integer values. 
+Finally, GKH6 looked shifted in Plot 3, but its MvA plot is centered on M = 0, so the difference is not confirmed.
+Also, since all comparisons use GKH10 as reference, part of the pattern depends on the reference itself, which has a relatively low library size (about 18 M reads).
+
+**What limitations arise when comparing raw counts?**
+
+Raw counts depend on sequencing depth and library composition, so a difference between samples could be technical rather than biological, as we saw in the MvA plots. 
+The variability of the counts increases with the mean and genes with small counts are very noisy, so their comparison is not reliable.
+In the MvA plots, genes with a zero count in one of the two samples are removed, so we lose information on lowly expressed genes, while adding a pseudo-count would change their fold changes.
+For these reasons raw counts cannot be compared directly between samples, and a normalization step (TMM, Part 3) is needed.
+
+
+
+
+
+
+
+
