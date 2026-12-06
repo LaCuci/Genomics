@@ -783,6 +783,7 @@ of the estimated contrasts.
 
 ## 4.2 Differential expression tests
 ### preparing the counts for edgeR
+
 ```{r part4_prepare_counts, message=FALSE}
 library(edgeR)
 # check that the design rows follow the order of the count_mat columns
@@ -806,7 +807,9 @@ data.frame(
 ```
 
 ### Fitting the negative binomial model
+
 ```{r part4_fit_model}
+
 #estimate dispersions using the group-by-day design
 y <- estimateDisp(y, design = design)
 
@@ -820,6 +823,7 @@ head(fit$coefficients)
 For each day, logFC is the base-2 logarithm of the ratio of estimated expression in asthmatic subjects to that in controls. A logFC of 1 means that expression is twice as high in asthmatic subjects, and a logFC of −1 means that it is half as high. For the interaction, logFC is the group logFC at d7 minus the group logFC at d2.
 ### Asthmatic vs Controls at d2
 for each of 18546 genes we check: $H_0: \beta_G = 0$ against $H_1: \beta_G \ne 0$
+
 ```{r part4_test_d2}
 #test the group difference at d2
 test_d2 <- glmLRT(fit, coef = "GROUPAsthmatics")
@@ -866,6 +870,7 @@ data.frame(
 #show the ten genes with the smallest raw p-values
 head(results_d7[, c("symbol", "logFC", "PValue", "FDR")], 10)
 ```
+
 Here we see that at the same threshold FDR ≤ 0.05, at day 7 there are 120 genes such that we observe a difference in expression between asthmatic and controls at day 7. ANO1 was differentially expressed between asthmatic subjects and controls at both time points, with log2 fold changes of 2.104 at d2 and 2.196 at d7. The estimated change in the group log2 fold change was therefore only 0.092. To assess whether the data support this change, we tested the group-by-day interaction.
 
 ### Change in the group difference between day 2 and day 7
