@@ -711,17 +711,325 @@ TMM (Trimmed Mean of M-values) addresses two technical biases that make raw RNA-
 First, a reference sample is chosen—here GKH28, the sample whose library size (20.28M reads) is closest to the median. For every other sample k, genes with zero counts in either sample are excluded, and we compute the gene-wise log-ratio M and average log-expression A. 
 After trimming the extreme 5% of A values and extreme 30% of M values from both tails, the log-scale shift (SF) is estimated as the mean of the remaining M values, and the linear scaling factor is 2^SF (Option 1 global scaling).
 
-###  TODO : Why 5%? Why 30%? Can we choose better tresholds based on the data and on how they affect the SF? 
+### Why 5%? Why 30%? Can we choose better tresholds based on the data and on how they affect the SF? 
+
+5% for A and 30% for M are standard trimming thresholds.Trimming 30% of both tails of M prevents strongly differentially expressed genes from biasing the scaling factor, while trimming 5% from both tails of  A removes noisy low-count genes. We could check a better threshold by running a sensitivity analysis by varying the M and A trimming percantages and seeing where SF stabilizes.For instance, increasing M trimming if a condition changes more than 30% of genes, or raising the lower A cutoff for high-sparsity samples like GKH1. 
 
 ### Why are extreme M and A values excluded or downweighted?
+
 M values are excluded because they likely correspond to truly differentially expressed genes. Including strong biological fold-changes would bias the scaling factor.
 Extreme A values are excluded because lowly expressed genes may have very high noise, while very highly expressed genes can disproportionately skew the mean.
 
 ### What differences do you observe between the MvA plots before and after normalization?
 
-### TODO : I don't really know what to say... 
+In the BEFORE plots, samples with lower library sizes than GKH28 shifted above the red M = 0 line, while deeper samples are shifted below it. In the AFTER plots, the main point cloud and blue lowess line shift vertically back onto M = 0, while the overall funnel shape, low-count striping, and candidate differentially expressed outliers remain unchanged.
 
 ### Does TMM normalization necessarily remove all differences between samples?
 
 No. TMM is designed to remove global shifts (sequencing depth and composition bias) while preserving biological differences between groups (Asthmatics vs. Controls) and timepoints (d2 vs. d7). Since TMM applies a single constant scaling factor per sample, it does not remove gene-specific sampling noise (especially at low counts), intensity-dependent (non-linear) distortions, or hidden batch effects.
+
+
+# PART 4:  Differential expression analysis with edgeR
+## 4.1 Design matrix and hypothesis
+We used a 2-factor model with an interaction between asthma status (group) and sampling day (day). We chose Controls and d2 as the reference levels so that the group coefficient represents the difference between Asthmatic and Controls at d2. Including both asthma status and sampling day lets us compare the groups at the same time point. Pooling the two days would obscure whether the
+group difference was already present at d2 or changed by d7.
+
+```{r message = FALSE, results='hold'}
+# meta_ord row ~ count_mat column correspondence check
+stopifnot(identical(rownames(meta_ord), colnames(count_mat)))
+#set the reference group and day for the model
+meta_de <- meta_ord
+meta_de$GROUP <- relevel(meta_de$GROUP, ref = "Controls")
+meta_de$DAY <- relevel(meta_de$DAY, ref = "d2")
+#design matrix
+design <- model.matrix(~ GROUP * DAY, data = meta_de)
+#model representing each observed group and day
+unique(data.frame(meta_de[, c("GROUP", "DAY")], design,
+                  check.names = FALSE, row.names = NULL))
+```
+
+
+No. TMM is designed to remove global shifts (sequencing depth and composition bias) while preserving biological differences between groups (Asthmatics vs. Controls) and timepoints (d2 vs. d7). Since TMM applies a single constant scaling factor per sample, it does not remove gene-specific sampling noise (especially at low counts), intensity-dependent (non-linear) distortions, or hidden batch effects.
+
+We need to obtain hypothesis from the table above. Define 4 coefficients:
+$\beta_0$ - intercept. Base expression level in controls at day 2
+$\beta_G$ - difference between asthma and controls at day 2
+$\beta_D$ - changing between day 2 and day 7 in controls
+$\beta_I$ - interaction. How did the difference between the asthma group and the controls at day 7 change relative to day 2?
+Thus, we can build a model. For example for asthma group at day 7 the model would be:
+$\eta_{Asthma,d7} = 1*\beta_0+1*\beta_G+1*\beta_D+1*\beta_I$
+for controls at day 7 the model:
+$\eta_{Controls,d7} = 1*\beta_0+1*\beta_D$.
+For obtaining the difference between asthma and controls at day 7 we need:
+$(1*\beta_0+1*\beta_G+1*\beta_D+1*\beta_I) - (1*\beta_0+1*\beta_D) = 1*\beta_G+1*\beta_I$
+
+We specified three two-sided comparisons for each gene.
+
+1. **Asthmatics versus Controls at d2.** The group difference at d2 is
+   $\beta_G$. We test $H_0: \beta_G = 0$ against $H_1: \beta_G \ne 0$.
+2. **Asthmatics versus Controls at d7.** The group difference at d7 is
+   $\beta_G + \beta_I$. We test $H_0: \beta_G + \beta_I = 0$ against
+   $H_1: \beta_G + \beta_I \ne 0$.
+3. **Change in the group difference from d2 to d7.** The interaction
+   coefficient $\beta_I$ measures how much the group log fold change
+   differs between days. We test $H_0: \beta_I = 0$ against
+   $H_1: \beta_I \ne 0$.
+
+The metadata contain sample IDs but no participant ID. We therefore
+modeled samples as independent observations. If some participants
+contributed samples at both time points, the model does not account
+for within-participant correlation, which may affect the uncertainty
+of the estimated contrasts.
+
+## 4.2 Differential expression tests
+### preparing the counts for edgeR
+```{r part4_prepare_counts, message=FALSE}
+library(edgeR)
+# check that the design rows follow the order of the count_mat columns
+stopifnot(identical(rownames(design), colnames(count_mat)))
+#store the original counts and sample library sizes
+y <- DGEList(counts = count_mat)
+
+#keep genes with sufficient expression for the experimental design
+keep <- filterByExpr(y, design = design)
+y <- y[keep, , keep.lib.sizes = FALSE]
+
+#estimate TMM normalization factors for the filtered data
+y <- calcNormFactors(y, method = "TMM")
+
+data.frame(
+  genes_before_filtering = nrow (count_mat),
+  genes_retained = nrow(y$counts),
+  genes_removed = sum(!keep)
+)
+
+```
+
+### Fitting the negative binomial model
+```{r part4_fit_model}
+#estimate dispersions using the group-by-day design
+y <- estimateDisp(y, design = design)
+
+#fit one negative binomial model per gene
+fit <- glmFit(y, design = design)
+
+#fitted coeffs for the first genes
+head(fit$coefficients)
+```
+
+For each day, logFC is the base-2 logarithm of the ratio of estimated expression in asthmatic subjects to that in controls. A logFC of 1 means that expression is twice as high in asthmatic subjects, and a logFC of −1 means that it is half as high. For the interaction, logFC is the group logFC at d7 minus the group logFC at d2.
+### Asthmatic vs Controls at d2
+for each of 18546 genes we check: $H_0: \beta_G = 0$ against $H_1: \beta_G \ne 0$
+```{r part4_test_d2}
+#test the group difference at d2
+test_d2 <- glmLRT(fit, coef = "GROUPAsthmatics")
+
+#collect results for all genes and adjust p-values across genes
+results_d2 <- topTags(test_d2, n = Inf, adjust.method = "BH")$table
+
+#add gene symbols using the gene IDs from the count matrix
+gene_index <- match(rownames(results_d2), rawCounts$gene_id)
+results_d2$symbol <- rawCounts$symbol[gene_index]
+
+#report the number of tested and significant genes
+data.frame(
+  genes_tested = nrow(results_d2),
+  genes_significant = sum(results_d2$FDR <= 0.05)
+)
+
+#show the ten genes with the smallest raw p-values
+head(results_d2[, c("symbol", "logFC", "PValue", "FDR")], 10)
+```
+We observe 38 genes with statistically significance at FDR ≤ 0.05 and BH correction that we reject $H_0$. Thus, For these genes there is significant diffirence between asthmatic and controls at day 2.
+
+### Asthmatic versus controls at d7
+Here in the model we want to estimate the sum of 2 coeffs: $1*\beta_G+1*\beta_I$
+Thus, for each gene we check: $H_0: \beta_G + \beta_I = 0$ against $H_1: \beta_G + \beta_I \ne 0$
+```{r part4_test_d7}
+#compare Asthmatics and Controls at d7
+contrast_d7 <- c(0, 1, 0, 1)
+test_d7 <- glmLRT(fit, contrast = contrast_d7)
+
+#adjust p-values across all genes tested at d7
+results_d7 <- topTags(test_d7, n = Inf, adjust.method = "BH")$table
+
+#match gene symbols to the d7 results
+gene_index_d7 <- match(rownames(results_d7), rawCounts$gene_id)
+results_d7$symbol <- rawCounts$symbol[gene_index_d7]
+
+#report the number of tested and significant genes
+data.frame(
+  genes_tested = nrow(results_d7),
+  genes_significant = sum(results_d7$FDR <= 0.05)
+)
+
+#show the ten genes with the smallest raw p-values
+head(results_d7[, c("symbol", "logFC", "PValue", "FDR")], 10)
+```
+Here we see that at the same threshold FDR ≤ 0.05, at day 7 there are 120 genes such that we observe a difference in expression between asthmatic and controls at day 7. ANO1 was differentially expressed between asthmatic subjects and controls at both time points, with log2 fold changes of 2.104 at d2 and 2.196 at d7. The estimated change in the group log2 fold change was therefore only 0.092. To assess whether the data support this change, we tested the group-by-day interaction.
+
+### Change in the group difference between day 2 and day 7
+We tested whether the asthma-to-control expression ratio changed between d2 and d7 in either direction.
+For this, we want to check $H_0: \beta_I = 0$ against $H_1: \beta_I \ne 0$
+
+```{r part4_test_interaction}
+#test whether the group difference changes from d2 to d7
+test_interaction <- glmLRT(fit, coef = "GROUPAsthmatics:DAYd7")
+
+#adjust p-values across all genes tested for the interaction
+results_interaction <- topTags(test_interaction, n = Inf,
+                               adjust.method = "BH")$table
+
+#add gene symbols by matching gene IDs
+gene_index_interaction <- match(rownames(results_interaction), rawCounts$gene_id)
+results_interaction$symbol <- rawCounts$symbol[gene_index_interaction]
+
+#report the number of tested and significant genes
+data.frame(
+  genes_tested = nrow(results_interaction),
+  genes_significant = sum(results_interaction$FDR <= 0.05)
+)
+
+#show the ten genes with the smallest interaction p-values
+head(results_interaction[, c("symbol", "logFC", "PValue", "FDR")], 10)
+```
+Of the 18,546 genes tested, 38 were differentially expressed between asthmatic subjects and controls at d2 and 120 at d7 (BH-adjusted p-value ≤ 0.05). No gene met this threshold in the group-by-day
+interaction test. The smallest adjusted p-value for the interaction was 0.207 for CXorf31.
+### Differential expression across the three comparisons visualisation
+
+```{r part4_de_plots, fig.width=10, fig.height=4}
+#combine the three result tables and label each comparison
+plot_data <- dplyr::bind_rows(
+  "Asthmatics vs Controls at d2" = results_d2,
+  "Asthmatics vs Controls at d7" = results_d7,
+  "Group-by-day interaction" = results_interaction,
+  .id = "comparison"
+)
+
+#each point represents one gene in one comparison
+ggplot(plot_data, aes(x = logFC, y = -log10(FDR))) +
+  geom_point(aes(colour = FDR <= 0.05), size = 0.8, alpha = 0.6) +
+  geom_hline(yintercept = -log10(0.05), linetype = "dashed") +
+  facet_wrap(~ comparison, nrow = 1) +
+  scale_colour_manual(values = c("FALSE" = "grey65", "TRUE" = "#B34332")) +
+  labs(x = "Log2 fold change", y = expression(-log[10]("BH-adjusted p-value")),
+       colour = "FDR ≤ 0.05") +
+  theme_bw()
+```
+### Interpretation and limitations
+
+Of the 18,546 genes tested, 38 differed between asthmatic subjects and controls at d2 and 120 at d7 at a BH-adjusted p-value of 0.05 or less. At d2, SERPINB2 had the smallest adjusted p-value and its estimated expression was 7.4 times higher in asthmatic subjects than in controls. ANO1 showed higher expression in asthmatic subjects at both time points, with similar log2 fold changes at d2 (2.10) and d7 (2.20).
+
+The group-by-day interaction tested whether the asthma-to-control expression ratio changed between d2 and d7. No gene reached the significance threshold for this test. The larger number of discoveries at d7 may partly reflect the larger sample size at that time point (19 samples at d7 and 10 at d2).
+
+We treated samples as independent because the supplied metadata did not identify individual participants. If some participants contributed samples at both time points, the model does not account for the correlation between their measurements. Both time points were sampled after infection, so the data describe differences between groups after infection and cannot establish how either group changed from its pre-infection baseline.
+
+# PART 5: Functional Enrichment Analysis (Option A: Over-Representation Analysis)
+
+## 5.1 Rationale, Gene Lists, and Background Universe
+To translate our differential expression results into biological processes and pathways, we performed Over-Representation Analysis (ORA) using `clusterProfiler`. Since the interaction had 0 significant genes, we focused on Asthmatics vs. Controls at d7 (120 DEGs, FDR <= 0.05; larger sample size, n = 19) and compared it with d2 (38 DEGs, n = 10).As for the background universe we used the 18,546 expressed genes kept after filterByExpr() rather than the whole genome to avoid tissue-specific expression bias.
+
+```{r part5_ora, message=FALSE, warning=FALSE, fig.width=10, fig.height=5}
+# Run once in Console if needed:
+# BiocManager::install(c("clusterProfiler", "org.Hs.eg.db", "enrichplot"))
+
+library(clusterProfiler)
+library(org.Hs.eg.db)
+library(enrichplot)
+
+# Define the background universe (all 18,546 tested genes)
+universe_genes <- rownames(results_d7)
+
+# Define significant DEG lists (FDR <= 0.05) at d7 and d2
+deg_d7 <- rownames(results_d7)[results_d7$FDR <= 0.05]
+deg_d2 <- rownames(results_d2)[results_d2$FDR <= 0.05]
+
+cat("Background universe size:", length(universe_genes), "\n")
+cat("Significant DEGs at d7 (FDR <= 0.05):", length(deg_d7), "\n")
+cat("Significant DEGs at d2 (FDR <= 0.05):", length(deg_d2), "\n\n")
+
+# 1. GO Biological Process ORA for d7 (Asthmatics vs Controls)
+ora_go_d7 <- enrichGO(
+  gene          = deg_d7,
+  universe      = universe_genes,
+  OrgDb         = org.Hs.eg.db,
+  keyType       = "ENTREZID",
+  ont           = "BP",
+  pAdjustMethod = "BH",
+  pvalueCutoff  = 0.05,
+  qvalueCutoff  = 0.05,
+  readable      = TRUE   # converts Entrez IDs to gene symbols in output table
+)
+
+# Simplify redundant GO terms to improve readability
+ora_go_d7_simp <- simplify(ora_go_d7, cutoff = 0.7, by = "p.adjust", select_fun = min)
+
+# Inspect top GO BP terms at d7
+go_d7_df <- as.data.frame(ora_go_d7_simp)
+cat("Significant simplified GO BP terms at d7 (FDR <= 0.05):", nrow(go_d7_df), "\n")
+if (nrow(go_d7_df) > 0) {
+  print(head(go_d7_df[, c("ID", "Description", "GeneRatio", "BgRatio", "p.adjust", "geneID")], 10),
+        row.names = FALSE)
+}
+
+# 2. KEGG Pathway ORA for d7 (Asthmatics vs Controls)
+ora_kegg_d7 <- enrichKEGG(
+  gene          = deg_d7,
+  universe      = universe_genes,
+  organism      = "hsa",
+  pAdjustMethod = "BH",
+  pvalueCutoff  = 0.05
+)
+
+kegg_d7_df <- as.data.frame(ora_kegg_d7)
+cat("\nSignificant KEGG pathways at d7 (FDR <= 0.05):", nrow(kegg_d7_df), "\n")
+if (nrow(kegg_d7_df) > 0) {
+  print(head(kegg_d7_df[, c("ID", "Description", "GeneRatio", "BgRatio", "p.adjust")], 10),
+        row.names = FALSE)
+}
+
+# 3. GO Biological Process ORA for d2 (Asthmatics vs Controls) for comparison
+ora_go_d2 <- enrichGO(
+  gene          = deg_d2,
+  universe      = universe_genes,
+  OrgDb         = org.Hs.eg.db,
+  keyType       = "ENTREZID",
+  ont           = "BP",
+  pAdjustMethod = "BH",
+  pvalueCutoff  = 0.05,
+  qvalueCutoff  = 0.05,
+  readable      = TRUE
+)
+
+go_d2_df <- as.data.frame(ora_go_d2)
+cat("\nSignificant GO BP terms at d2 (FDR <= 0.05):", nrow(go_d2_df), "\n")
+if (nrow(go_d2_df) > 0) {
+  print(head(go_d2_df[, c("ID", "Description", "GeneRatio", "BgRatio", "p.adjust", "geneID")], 10),
+        row.names = FALSE)
+}
+
+# Dotplot visualization of top enriched GO BP terms at d7
+if (nrow(go_d7_df) > 0) {
+  dotplot(ora_go_d7_simp, showCategory = min(12, nrow(go_d7_df))) +
+    ggtitle("GO Biological Process Enrichment: Asthmatics vs Controls at d7 (ORA)")
+}
+```
+
+## 5.2 Biological Interpretation and Limitations of ORA
+
+### Biological Interpretation
+
+At d7 (120 DEGs), only three simplified GO Biological Process terms were significant (cellular response to ketone, response to ketone, and regulation of proteolysis, FDR <= 0.05), and no KEGG pathways passed the cutoff. Proteolysis regulation points to ongoing airway remodeling and protease imbalance one week post-infection, while ketone response reflects metabolic and steroid-related stress signaling.
+
+At d2 (38 DEGs), even with fewer DEGs, strong enrichment (FDR < 0.01) appeared for hallmark asthma and immune genes:
+- CST1, CST2, CST4, and ANO1 drove sensory/chemical stimulus terms (FDR = 0.0037). Since CST1/2/4 are IL-13-induced protease inhibitors, this links early mucosal defense at d2 with the proteolysis regulation seen at d7.
+- CLC, IL18R1, IL1R1, ANXA1, RIPK2, and SH2D1B drove T cell cytokine production (FDR = 0.0082), regulation of T-helper 1 immune response (FDR = 0.0072), and adaptive immune response (FDR = 0.0226), consistent with a stronger inflammatory and Type-2/eosinophilic response in asthmatics during acute infection.
+
+### Limitations of ORA
+
+- Hard FDR cutoff: ORA only uses genes with FDR <= 0.05, ignoring fold-change sizes, up/down direction, and genes just below the threshold.
+- Annotation overlap: ORA assumes gene independence and relies on existing GO labels, which can surface broad terms (like taste perception for cystatins) alongside immune pathways.
+- Unbalanced sample sizes: Because d7 has more samples than d2 (19 vs. 10), differences in discovered pathways partly reflect statistical power rather than purely biological timing.
+
+
 
