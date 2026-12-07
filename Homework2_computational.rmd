@@ -263,7 +263,6 @@ print(group_summary)
 
 # Visualization of QC in 4 plots
 
-
 colors_group <- c("Asthmatics" = "#E88D4E", "Controls" = "#4EA8DE")
 shapes_day   <- c("d2" = 16, "d7" = 15)
 med_lib_M    <- median(summary_df$lib_size_M)
@@ -375,10 +374,7 @@ print(p4)
 
 # IMPLEMENTATION of MvA PLOTS
 
-# Suggested focus samples from raw QC: GKH1, GKH16 (lowest library size),
-# GKH7 (moderately low library size), and GKH6 (shifted distribution in Plot 3).
-# Use MvA (MA) plots before and after TMM normalization to inspect intensity-dependent
-# log-fold changes (M) vs. average expression (A) in these flagged samples.
+# In part 2.1 is suggested to focus on some samples: GKH1, GKH16 (lowest library size), GKH7 (moderately low library size), and GKH6 (shifted distribution in Plot 3).
 
 # Function to generate MvA plots saved to a PDF file
 MvAplot <- function(exprData, pdffilename, pcolor = "black", lcolor = "red") {
@@ -431,7 +427,7 @@ MvAplot <- function(exprData, pdffilename, pcolor = "black", lcolor = "red") {
     M <- log2(x[keep] / ref[keep])
     A <- 0.5 * (log2(x[keep]) + log2(ref[keep]))
 
-    # Plot M versus A (A along x-axis, M alomg y-axis)
+    # Plot M versus A (A along x-axis, M along y-axis)
     plot(
       A, M,
       pch = 16,
@@ -557,7 +553,7 @@ for (i in 1:n_samples) {
 ref_sample <- sample_names[min_index]
 cat("Reference sample:", ref_sample, "\n\n")
 
-#Calculate SF (log2 shift) and scale_factor (2^SF) for each sample
+# Calculate SF (log2 shift) and scale_factor (2^SF) for each sample
 # still dictionary style --> ( scale factor for sample , sample name )
 SF           <- setNames(rep(0, n_samples), sample_names) 
 scale_factor <- setNames(rep(1, n_samples), sample_names) 
@@ -844,10 +840,10 @@ data.frame(
 #show the ten genes with the smallest raw p-values
 head(results_d2[, c("symbol", "logFC", "PValue", "FDR")], 10)
 ```
-We observe 38 genes with statistically significance at FDR ≤ 0.05 and BH correction that we reject $H_0$. Thus, For these genes there is significant diffirence between asthmatic and controls at day 2.
+We observe 38 genes with statistically significance at FDR ≤ 0.05 and BH correction that we reject $H_0$. Thus, For these genes there is significant difference between asthmatic and controls at day 2.
 
 ### Asthmatic versus controls at d7
-Here in the model we want to estimate the sum of 2 coeffs: $1*\beta_G+1*\beta_I$
+Here in the model we want to estimate the sum of 2 coefficients: $1*\beta_G+1*\beta_I$
 Thus, for each gene we check: $H_0: \beta_G + \beta_I = 0$ against $H_1: \beta_G + \beta_I \ne 0$
 ```{r part4_test_d7}
 #compare Asthmatics and Controls at d7
@@ -932,7 +928,7 @@ We treated samples as independent because the supplied metadata did not identify
 # PART 5: Functional Enrichment Analysis (Option A: Over-Representation Analysis)
 
 ## 5.1 Rationale, Gene Lists, and Background Universe
-To translate our differential expression results into biological processes and pathways, we performed Over-Representation Analysis (ORA) using `clusterProfiler`. Since the interaction had 0 significant genes, we focused on Asthmatics vs. Controls at d7 (120 DEGs, FDR <= 0.05; larger sample size, n = 19) and compared it with d2 (38 DEGs, n = 10).As for the background universe we used the 18,546 expressed genes kept after filterByExpr() rather than the whole genome to avoid tissue-specific expression bias.
+To translate our differential expression results into biological processes and pathways, we performed Over-Representation Analysis (ORA) using `clusterProfiler`. Since the interaction had 0 significant genes, we focused on Asthmatics vs. Controls at d7 (120 DEGs, FDR <= 0.05; larger sample size, n = 19) and compared it with d2 (38 DEGs, n = 10). As for the background universe we used the 18,546 expressed genes kept after filterByExpr() rather than the whole genome to avoid tissue-specific expression bias.
 
 ```{r part5_ora, message=FALSE, warning=FALSE, fig.width=10, fig.height=5}
 # Run once in Console if needed:
