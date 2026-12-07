@@ -508,7 +508,15 @@ The variability of the counts increases with the mean and genes with small count
 In the MvA plots, genes with a zero count in one of the two samples are removed, so we lose information on lowly expressed genes, while adding a pseudo-count would change their fold changes.
 For these reasons raw counts cannot be compared directly between samples, and a normalization step (TMM, Part 3) is needed.
 
-# PART 3: TMM Normalization (Option 1 - From Scratch)
+# PART 3: TMM Normalization 
+
+To normalize our raw counts, we follow the procedure discussed in class : 
+- We select a reference sample.
+- for each sample and each gene in it, calculate the log-ratio (M) and average log-expression (A) between the sample and the reference, accounting for library sizes.
+- After considering all samples, we exclude genes with extreme M and A values (trimming).
+- We calculate a weighted mean of the remaining M-values to estimate a normalization factor, with the unweightened formula
+- We decided to not repeat for each sample and use the resulting factors to
+adjust the expression (but we could change this)
 
 ```{r message = FALSE, warning = FALSE}
 
@@ -516,9 +524,10 @@ n_genes      <- nrow(count_mat)
 n_samples    <- ncol(count_mat)
 sample_names <- colnames(count_mat)
 
-# ==============================================================================
+
+
+
 # 1. CALCULATION OF LIBRARY SIZES
-# ==============================================================================
 
 #Create a psudo dictionay, with {library size of the sample , name of the sample }
 library_size_per_sample <- setNames(rep(0, n_samples), sample_names)
@@ -532,9 +541,10 @@ for (i in 1:n_samples) {
 
 print(library_size_per_sample)
 
-# ==============================================================================
-# 2. CALCULATION OF TMM NORMALIZATION FACTORS (Option 1)
-# ==============================================================================
+
+
+# 2. CALCULATION OF TMM NORMALIZATION FACTORS 
+
 
 # Find the reference sample (closest to the median library size)
 median_lib <- median(library_size_per_sample)
@@ -609,9 +619,11 @@ for (i in 1:n_samples) {
   scale_factor[i] <- 2^SF[i]
 }
 
-# ==============================================================================
+
+
 # 3. REPORTING TMM NORMALIZATION FACTORS
-# ==============================================================================
+
+
 
 tmm_table <- data.frame(
   Sample       = sample_names,
@@ -625,9 +637,9 @@ tmm_table <- data.frame(
 
 print(tmm_table)
 
-# ==============================================================================
+
+
 # 4. NORMALIZED EXPRESSION VALUES FOR EXPLORATORY COMPARISONS
-# ==============================================================================
 
 norm_counts      <- matrix(0, nrow = n_genes, ncol = n_samples)
 log2_norm_counts <- matrix(0, nrow = n_genes, ncol = n_samples)
@@ -647,52 +659,91 @@ for (i in 1:n_samples) {
 # Preview normalized log2 counts
 head(round(log2_norm_counts[, 1:5], 2))
 
-# ==============================================================================
+
+
 # 5. MvA PLOTS BEFORE AND AFTER NORMALIZATION
-# ==============================================================================
 
-pdf("MvA_before_after_TMM.pdf", width = 10, height = 9)
-par(mfrow = c(2, 2), mar = c(4.5, 4.5, 3, 1))
+# In Part 2, MvAplot() uses column 1 as the reference sample.
+# Here, we reorder the columns of both count_mat and norm_counts so that
+# ref_sample (GKH28) is placed in the first column.
+other_samples <- setdiff(sample_names, ref_sample)
+ordered_cols  <- c(ref_sample, other_samples)
 
-for (i in 1:n_samples) {
-  if (i == min_index) next
+raw_for_mva  <- count_mat[, ordered_cols]
+norm_for_mva <- norm_counts[, ordered_cols]
+
+# Generate MvA plots before and after TMM normalization using Part 2's function
+MvAplot(raw_for_mva,  "MvA_before_TMM.pdf", pcolor = "black", lcolor = "red")
+MvAplot(norm_for_mva, "MvA_after_TMM.pdf",  pcolor = "black", lcolor = "red")
+
+
+# 6. TRIMMING THRESHOLDS CHECK
+
+# We test how varying the M trimming percentage (from 0% to 45%) affects:
+# (a) the estimated log2 shift (SF), and
+# (b) the percentage of valid genes retained after trimming.
+# We keep the A trimming fixed at 5% from each tail, and inspect our flagged
+# samples from Part 2 (GKH1, GKH16, GKH7, GKH6) plus a high-depth sample (GKH8).
+
+samples_to_check <- c("GKH1", "GKH16", "GKH7", "GKH6", "GKH8")
+m_trim_grid      <- c(0.00, 0.05, 0.10, 0.15, 0.20, 0.25, 0.30, 0.35, 0.40, 0.45)
+
+sensitivity_results <- data.frame()
+ref_counts <- count_mat[, min_index]
+
+for (samp in samples_to_check) {
+  samp_counts <- count_mat[, samp]
   
-  # --- BEFORE (Raw counts) ---
-  r1_raw <- count_mat[, min_index]
-  r2_raw <- count_mat[, i]
-  keep_r <- (r1_raw > 0) & (r2_raw > 0)
+  # Keep genes strictly positive in both the reference and current sample
+  keep <- (ref_counts > 0) & (samp_counts > 0)
+  M_vals <- log2(ref_counts[keep]) - log2(samp_counts[keep])
+  A_vals <- 0.5 * (log2(ref_counts[keep]) + log2(samp_counts[keep]))
   
-  M_raw <- log2(r1_raw[keep_r]) - log2(r2_raw[keep_r])
-  A_raw <- 0.5 * (log2(r1_raw[keep_r]) + log2(r2_raw[keep_r]))
+  # Fixed 5% A-trimming bounds
+  low_A  <- quantile(A_vals, 0.05)
+  high_A <- quantile(A_vals, 0.95)
   
-  plot(A_raw, M_raw, pch = 16, cex = 0.3, col = adjustcolor("black", alpha.f = 0.25),
-       ylim = c(-6, 6),
-       xlab = "A (raw)",
-       ylab = paste0("M = log2(", ref_sample, ") - log2(", sample_names[i], ")"),
-       main = paste0("BEFORE: ", ref_sample, " vs ", sample_names[i]))
-  abline(h = 0, col = "red", lwd = 2)
-  abline(h = SF[i], col = "darkorange", lty = 2, lwd = 1.5)
-  lines(lowess(A_raw, M_raw), col = "dodgerblue", lwd = 2)
-  
-  # --- AFTER (TMM-normalized counts, Option 1) ---
-  r1_norm <- norm_counts[, min_index]
-  r2_norm <- norm_counts[, i]
-  keep_n  <- (r1_norm > 0) & (r2_norm > 0)
-  
-  M_norm <- log2(r1_norm[keep_n]) - log2(r2_norm[keep_n])
-  A_norm <- 0.5 * (log2(r1_norm[keep_n]) + log2(r2_norm[keep_n]))
-  
-  plot(A_norm, M_norm, pch = 16, cex = 0.3, col = adjustcolor("black", alpha.f = 0.25),
-       ylim = c(-6, 6),
-       xlab = "A (TMM normalized)",
-       ylab = paste0("M = log2(", ref_sample, ") - log2(", sample_names[i], ")"),
-       main = paste0("AFTER: ", ref_sample, " vs ", sample_names[i],
-                     " (SF = ", round(SF[i], 3), ")"))
-  abline(h = 0, col = "red", lwd = 2)
-  lines(lowess(A_norm, M_norm), col = "dodgerblue", lwd = 2)
+  for (trim_m in m_trim_grid) {
+    low_M  <- quantile(M_vals, trim_m)
+    high_M <- quantile(M_vals, 1 - trim_m)
+    
+    inside <- (A_vals >= low_A) & (A_vals <= high_A) &
+              (M_vals >= low_M) & (M_vals <= high_M)
+    
+    sf_est       <- mean(M_vals[inside])
+    pct_retained <- (sum(inside) / length(M_vals)) * 100
+    pct_excluded <- 100 - pct_retained
+    
+    row_out <- data.frame(
+      Sample       = samp,
+      M_trim_pct   = trim_m * 100,
+      SF_log2      = sf_est,
+      Pct_Retained = pct_retained,
+      Pct_Excluded = pct_excluded
+    )
+    sensitivity_results <- rbind(sensitivity_results, row_out)
+  }
 }
 
-dev.off()
+# Print summary table for the standard 30% M-trimming vs. no M-trimming (0%)
+print(subset(sensitivity_results, M_trim_pct %in% c(0, 15, 30, 45)), row.names = FALSE)
+
+
+# Plot 1: Percentage of genes excluded by combined A and M trimming
+p_trim_excl <- ggplot(sensitivity_results, aes(x = M_trim_pct, y = Pct_Excluded, color = Sample)) +
+  geom_line(linewidth = 0.9) +
+  geom_point(size = 2) +
+  geom_vline(xintercept = 30, linetype = "dashed", color = "grey30") +
+  labs(
+    title = "Percentage of Valid Genes Excluded Across Trimming Thresholds",
+    subtitle = "A-trimming fixed at 5% per tail; dashed line marks standard 30% M-trimming",
+    x = "M Trimming Percentage per Tail (%)",
+    y = "Excluded Genes (%)"
+  ) +
+  theme_clean
+
+print(p_trim_excl)
+
 
 ```
 
