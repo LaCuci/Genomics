@@ -595,11 +595,11 @@ for (i in 1:n_samples) {
   M <- M_all[1:valid_genes]
   A <- A_all[1:valid_genes]
   
-  # Find the trimming cutoffs: extreme 5% of A and extreme 30% of M
+  # Find the trimming cutoffs: extreme 5% of A and extreme 15% of M
   low_A  <- quantile(A, 0.05)
   high_A <- quantile(A, 0.95)
-  low_M  <- quantile(M, 0.30)
-  high_M <- quantile(M, 0.70)
+  low_M  <- quantile(M, 0.15)
+  high_M <- quantile(M, 0.85)
   
   # Compute the average of M only for genes inside the trimming bounds
   sum_M         <- 0
@@ -733,10 +733,10 @@ print(subset(sensitivity_results, M_trim_pct %in% c(0, 15, 30, 45)), row.names =
 p_trim_excl <- ggplot(sensitivity_results, aes(x = M_trim_pct, y = Pct_Excluded, color = Sample)) +
   geom_line(linewidth = 0.9) +
   geom_point(size = 2) +
-  geom_vline(xintercept = 30, linetype = "dashed", color = "grey30") +
+  geom_vline(xintercept = 15, linetype = "dashed", color = "grey") +
   labs(
     title = "Percentage of Valid Genes Excluded Across Trimming Thresholds",
-    subtitle = "A-trimming fixed at 5% per tail; dashed line marks standard 30% M-trimming",
+    subtitle = "A-trimming fixed at 5% per tail; dashed line marks standard 15% M-trimming",
     x = "M Trimming Percentage per Tail (%)",
     y = "Excluded Genes (%)"
   ) +
