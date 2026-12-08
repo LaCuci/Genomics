@@ -183,7 +183,6 @@ With the aligned count matrix (count_mat) and metadata (meta_ord), we can explor
 # Run this code in the Console if the packages are not installed in your pc
 # install.packages("ggplot2")
 # install.packages("tidyr")
-# install.packages("patchwork")
 
 library(dplyr)
 library(tidyr)
